@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/cache/
+data/server.log
+data/ingest.log
+.pytest_cache/
