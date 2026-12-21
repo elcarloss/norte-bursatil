@@ -6,7 +6,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from app import config, metrics as metrics_mod
+from app import config, metrics as metrics_mod, narrative as nar
 from app.main import app
 from app.service import service
 from app.universe import load_universe
@@ -128,12 +128,61 @@ class TestNarrativa(unittest.TestCase):
                 self.assertTrue(sc["categories"])
                 nr = d["narratives"][hz]
                 self.assertTrue(nr["summary"])
+                self.assertTrue(nr["plain_summary"]["lead"])
                 self.assertIsInstance(nr["strengths"], list)
                 self.assertIsInstance(nr["weaknesses"], list)
                 self.assertTrue(nr["stance"]["label"])
             self.assertIn("chart", d)
             self.assertTrue(d["chart"]["ipo"] or d["chart"]["daily"])
             self.assertTrue(d["disclaimer"])
+
+    def test_resumen_sencillo_en_todo_el_universo(self):
+        for horizon in ("long", "medium"):
+            for sym in self.engine.order(horizon):
+                ps = nar.build_stock_narrative(self.engine, sym, horizon)["plain_summary"]
+                self.assertTrue(ps["lead"], sym)
+                self.assertGreaterEqual(len(ps["points"]), 3, sym)
+                for p in ps["points"]:
+                    self.assertTrue(p["label"] and p["text"], sym)
+                    self.assertIn(p["tone"], ("good", "neutral", "bad"), sym)
+                self.assertTrue(ps["balance"] and ps["decision"], sym)
+                self.assertLessEqual(len(ps["watch"]), 3, sym)
+                texto = " ".join([ps["lead"], ps["balance"], ps["decision"], ps["note"]]
+                                 + [p["text"] for p in ps["points"]] + ps["watch"])
+                for malo in ("None", "{", "}", "n/d", "NaN"):
+                    self.assertNotIn(malo, texto, sym + " " + horizon)
+
+    def test_resumen_sencillo_sin_datos(self):
+        stance = {"label": "Neutral", "tone": "neutral", "rank": 10, "total": 100, "score": 50.0, "percentile": 90.0}
+        ps = nar._plain_summary({}, None, stance, [], [], [], "long")
+        self.assertTrue(ps["lead"])
+        self.assertEqual(ps["points"], [])
+        self.assertTrue(ps["decision"])
+        self.assertEqual(ps["watch"], [])
+        self.assertIn("no es asesoría financiera", ps["note"].lower())
+
+    def test_resumen_sencillo_empresa_sin_beneficios(self):
+        m = {"revenue_growth": -12.0, "eps_ttm": -1.5, "operating_margin": -8.0, "volatility_1y": 70.0,
+             "spy_volatility_1y": 16.0, "forward_pe": None, "pe": None, "net_cash": -500e6,
+             "debt_equity": 2.4, "current_ratio": 0.8, "earnings_date": "Dec 17, 2026"}
+        sc = {"categories": [{"key": "valoracion", "label": "Valoración", "score": 12.0}]}
+        stance = {"tone": "negative", "rank": 500, "total": 545}
+        strengths = [{"key": "historia", "title": "Retorno y consistencia desde IPO", "score": 44.0}]
+        weaknesses = [{"key": "calidad", "title": "Calidad y rentabilidad", "score": 11.0},
+                      {"key": "valoracion", "title": "Valoración", "score": 12.0}]
+        risks = [{"title": "Sin beneficios", "text": "x"}]
+        ps = nar._plain_summary(m, sc, stance, strengths, weaknesses, risks, "long")
+        texto = " ".join(p["text"] for p in ps["points"])
+        self.assertIn("Las ventas están cayendo", texto)
+        self.assertIn("pierde dinero", texto)
+        self.assertIn("deuda es alta", texto)
+        self.assertIn("se mueve mucho", texto)
+        self.assertIn("Riesgo detectado: «Sin beneficios»", ps["balance"])
+        self.assertIn("poco atractiva", ps["lead"])
+        self.assertEqual(nar._parse_date("Dec 17, 2026").isoformat(), "2026-12-17")
+        self.assertEqual(nar._parse_date("2027-02-02").isoformat(), "2027-02-02")
+        self.assertIsNone(nar._parse_date("pronto"))
+        self.assertIsNone(nar._parse_date(None))
 
 
 class TestAPI(unittest.TestCase):
@@ -179,6 +228,37 @@ class TestAPI(unittest.TestCase):
         r = self.client.post("/api/analyze", json={"ticker": "AAAAAAAAAAAAA"})
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.client.get("/api/rankings", params={"horizon": "invalido"}).status_code, 422)
+
+
+class TestGrafico(unittest.TestCase):
+    """El grafico tiene que llevar los valores de cada dia, no solo el cierre."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.simbolo = service.verdict("long")["top"]["symbol"]
+        cls.detalle = service.detail(cls.simbolo)
+
+    def test_la_serie_diaria_manda_apertura_y_volumen(self):
+        diario = self.detalle["chart"]["daily"]
+        for clave in ("t", "c", "a", "h", "l", "o", "v"):
+            self.assertIn(clave, diario)
+        for clave in ("t", "c", "a", "h", "l", "o", "v"):
+            self.assertEqual(len(diario["t"]), len(diario[clave]))
+        ultimo = len(diario["t"]) - 1
+        self.assertIsNotNone(diario["o"][ultimo])
+        self.assertLessEqual(diario["l"][ultimo], diario["c"][ultimo])
+        self.assertGreaterEqual(diario["h"][ultimo], diario["c"][ultimo])
+        self.assertIsNotNone(diario["v"][ultimo])
+
+    def test_la_serie_desde_ipo_manda_apertura_y_volumen(self):
+        ipo = self.detalle["chart"]["ipo"]
+        self.assertTrue(ipo)
+        for fila in ipo[:5]:
+            self.assertIn("o", fila)
+            self.assertIn("v", fila)
+            self.assertIsNotNone(fila["c"])
+            self.assertIsNotNone(fila["h"])
+            self.assertIsNotNone(fila["l"])
 
 
 if __name__ == "__main__":

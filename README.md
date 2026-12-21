@@ -26,7 +26,7 @@ En este entorno la caché ya está poblada: 546 valores analizados (545 del univ
 - **Veredicto del inversionista**: para el horizonte elegido destaca la acción nº 1, su puntuación 0–100, la tesis en tres pilares, por qué gana, riesgos, cómo entrar y gestionar la posición, y contexto frente al S&P 500.
 - **Podio, líderes por factor y zona de riesgo**: top 5 del ranking, mejores acciones de cada bloque del modelo y las más débiles.
 - **Ranking completo**: tabla ordenable por horizonte con filtros por sector (incluido «Solo tecnología»), búsqueda por ticker o nombre, paginación y columna del otro horizonte.
-- **Ficha de cualquier acción**: precio y estado de mercado, descripción, gráfico interactivo desde la IPO (escala logarítmica/lineal, rangos IPO/5 años/1 año, marcadores de máximo y mínimo históricos), métricas clave (valoración, crecimiento, solidez, bolsa y riesgo, analistas), narrativa propia (a favor / en contra / riesgos / gestión) y desglose auditable de la puntuación por categoría y factor.
+- **Ficha de cualquier acción**: precio y estado de mercado, descripción, gráfico interactivo desde la IPO (escala logarítmica/lineal, rangos IPO/5 años/1 año, marcadores de máximo y mínimo históricos; al pasar el cursor por el gráfico se ve la fecha y los valores de ese día: apertura, máximo, mínimo, cierre y volumen), métricas clave (valoración, crecimiento, solidez, bolsa y riesgo, analistas), narrativa propia (a favor / en contra / riesgos / gestión), desglose auditable de la puntuación por categoría y factor y, al final, un resumen en lenguaje sencillo para quien no es experto en finanzas.
 - **Buscador con análisis bajo demanda**: cualquier ticker cotizado en EE. UU. que no esté en el universo base se descarga, puntúa y añade al ranking.
 - **Actualización**: botón «Actualizar» con barra de progreso que refresca cotizaciones, fundamentales e historiales de todo el universo.
 - **Metodología abierta**: modal y `#metodo` con pesos, factores, reglas, fuentes y limitaciones.
@@ -81,7 +81,7 @@ Se usan barras trimestrales ajustadas por splits (CNBC) desde el primer trimestr
 
 ## Veredicto y narrativa
 
-`app/narrative.py` construye el veredicto sin LLM: titular, entradilla, tres pilares ordenados por contribución (peso × puntuación), por qué gana frente al segundo, comparaciones con el S&P 500, riesgos priorizados por reglas (valoración, concentración, volatilidad, caída desde máximos, cortos, etc.), pasos de entrada y gestión según el perfil de la acción, contexto de mercado, podio, líderes por bloque, zona de riesgo, pesos y aviso legal. La ficha reutiliza el mismo motor para generar fortalezas, debilidades y riesgos propios.
+`app/narrative.py` construye el veredicto sin LLM: titular, entradilla, tres pilares ordenados por contribución (peso × puntuación), por qué gana frente al segundo, comparaciones con el S&P 500, riesgos priorizados por reglas (valoración, concentración, volatilidad, caída desde máximos, cortos, etc.), pasos de entrada y gestión según el perfil de la acción, contexto de mercado, podio, líderes por bloque, zona de riesgo, pesos y aviso legal. La ficha reutiliza el mismo motor para generar fortalezas, debilidades y riesgos propios, y añade al final un resumen en lenguaje sencillo: qué dicen las métricas clave, cómo se equilibran los comentarios a favor y en contra, qué significa para el inversor y qué vigilar.
 
 ## API HTTP
 
@@ -113,7 +113,7 @@ brujula-bursatil/
 │   ├── service.py        # estado en memoria, rankings, veredicto, análisis y refresco
 │   └── main.py           # API FastAPI y estáticos
 ├── static/               # index.html, styles.css, app.js (sin dependencias externas)
-├── tests/test_core.py    # 13 pruebas unittest
+├── tests/test_core.py    # 16 pruebas unittest
 ├── data/                 # universe.json versionado; caché por símbolo y logs ignorados
 ├── requirements.txt
 └── run.sh                # serve | ingest | test
@@ -133,7 +133,7 @@ brujula-bursatil/
 # o: python3 -m unittest discover -s tests -v
 ```
 
-Las 13 pruebas usan la caché local (sin descargas; la búsqueda remota se simula con un mock) y cubren universo, métricas, traducción del consenso de analistas, pesos del modelo, orden y paginación del ranking, filtros, narrativa del veredicto y de la ficha, y los endpoints principales, incluidos los errores 400/404/422.
+Las 16 pruebas usan la caché local (sin descargas; la búsqueda remota se simula con un mock) y cubren universo, métricas, traducción del consenso de analistas, pesos del modelo, orden y paginación del ranking, filtros, narrativa del veredicto y de la ficha, el resumen en lenguaje sencillo de todas las acciones y los endpoints principales, incluidos los errores 400/404/422.
 
 ## Límites y aviso
 

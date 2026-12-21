@@ -1,7 +1,7 @@
 """Narrativa automatica del inversionista experto a partir de las metricas y puntuaciones."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from . import config
@@ -498,6 +498,347 @@ def _how_to_invest(m: dict, horizon: str) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Resumen en lenguaje sencillo (para quien no es experto en finanzas)
+# ---------------------------------------------------------------------------
+
+_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+_MESES_EN = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+
+# Como se nombra cada categoria del modelo en una frase normal.
+_PLAIN_NAMES = {
+    "crecimiento": "el crecimiento del negocio",
+    "calidad": "la rentabilidad",
+    "solidez": "la solidez financiera",
+    "valoracion": "la valoración",
+    "historia": "su historial en bolsa",
+    "tendencia": "la tendencia del precio",
+    "analistas": "la opinión de los analistas",
+    "momentum": "el impulso reciente del precio",
+    "catalizadores": "las expectativas de crecimiento",
+    "riesgo": "el perfil de riesgo",
+}
+
+
+def _plain_name(item: dict) -> str:
+    return _PLAIN_NAMES.get(item.get("key"), str(item.get("title", "")).lower())
+
+
+def _sentence(parts: list[str]) -> str:
+    """Une fragmentos en una frase: mayuscula inicial y punto final."""
+    if not parts:
+        return ""
+    text = "; ".join(parts)
+    return text[0].upper() + text[1:] + "."
+
+
+def _join_es(items: list[str]) -> str:
+    """Lista en español: 'a', 'a y b', 'a, b y c'."""
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " y " + items[-1]
+
+
+def _times(v: float) -> str:
+    """Multiplo en palabras sencillas: 35 en vez de 35.00."""
+    return f"{v:,.0f}" if v >= 10 else f"{v:,.1f}"
+
+
+def _pct_plain(v: float) -> str:
+    """Porcentaje para el resumen: sin decimales a partir de 100."""
+    return f"{v:,.0f}%" if abs(v) >= 100 else f"{v:.1f}%"
+
+
+def _parse_date(value: Any) -> date | None:
+    """Fecha a partir de 'Dec 17, 2026' o '2026-12-17', sin depender del idioma del sistema."""
+    s = str(value or "").strip()
+    parts = s.replace(",", " ").split()
+    try:
+        if len(parts) == 3 and parts[0][:3].lower() in _MESES_EN and parts[1].isdigit() and parts[2].isdigit():
+            return date(int(parts[2]), _MESES_EN[parts[0][:3].lower()], int(parts[1]))
+        if len(s) >= 10 and s[4] == "-" and s[7] == "-" and s[:4].isdigit() and s[5:7].isdigit() and s[8:10].isdigit():
+            return date(int(s[:4]), int(s[5:7]), int(s[8:10]))
+    except ValueError:
+        return None
+    return None
+
+
+def _plain_business(m: dict) -> tuple[str, str]:
+    parts: list[str] = []
+    rg, eps, eg = _n(m.get("revenue_growth")), _n(m.get("eps_ttm")), _n(m.get("eps_growth"))
+    om = _n(m.get("operating_margin"))
+    if rg is not None:
+        if rg >= 20:
+            parts.append(f"las ventas crecen con fuerza ({_pct_plain(rg)} en un año)")
+        elif rg >= 5:
+            parts.append(f"las ventas crecen a buen ritmo ({_pct_plain(rg)} en un año)")
+        elif rg >= 0:
+            parts.append(f"las ventas crecen poco ({_pct_plain(rg)} en un año)")
+        else:
+            parts.append(f"las ventas están cayendo ({_pct_plain(rg)} en un año)")
+    if eps is not None:
+        if eps > 0:
+            if eg is None:
+                parts.append(f"gana {money(eps)} por acción")
+            elif eg >= 0:
+                parts.append(f"gana {money(eps)} por acción, un {_pct_plain(eg)} más que hace un año")
+            else:
+                parts.append(f"gana {money(eps)} por acción, un {_pct_plain(abs(eg))} menos que hace un año")
+        else:
+            parts.append(f"todavía pierde dinero: {money(abs(eps))} por acción en el último año")
+    if om is not None:
+        queda = f"{om:.1f}" if om < 1 else f"{om:.0f}"
+        if om >= 20:
+            parts.append(f"de cada 100 dólares que factura le quedan {queda} de beneficio operativo, un margen muy alto")
+        elif om >= 10:
+            parts.append(f"de cada 100 dólares que factura le quedan {queda} de beneficio operativo, un margen sano")
+        elif om >= 0:
+            parts.append(f"de cada 100 dólares que factura solo le quedan {queda} de beneficio operativo, un margen ajustado")
+        else:
+            parts.append("su negocio principal pierde dinero: los costes superan a las ventas")
+    tone = "neutral"
+    if (rg is not None and rg < 0) or (om is not None and om < 0) or (eps is not None and eps <= 0):
+        tone = "bad"
+    elif (rg is not None and rg >= 10) and (om is not None and om >= 10):
+        tone = "good"
+    return _sentence(parts), tone
+
+
+def _plain_price(m: dict, score_rec: dict | None) -> tuple[str, str]:
+    parts: list[str] = []
+    fpe, pe = _n(m.get("forward_pe")), _n(m.get("pe"))
+    fy, eps = _n(m.get("fcf_yield")), _n(m.get("eps_ttm"))
+    val = _cat(score_rec, "valoracion") if score_rec else None
+    vs = _n(val["score"]) if val else None
+    if fpe is not None and fpe > 0:
+        parts.append(f"por cada dólar de beneficio del próximo año pagas {_times(fpe)} dólares")
+    elif pe is not None and pe > 0:
+        parts.append(f"por cada dólar de beneficio actual pagas {_times(pe)} dólares")
+    elif eps is not None and eps <= 0:
+        parts.append("no hay beneficios con los que comparar el precio: la acción vale lo que el mercado espera que gane en el futuro")
+    if vs is not None:
+        if vs >= 75:
+            parts.append("es un precio barato frente a la mayoría de las empresas analizadas")
+        elif vs >= 55:
+            parts.append("es un precio razonable frente a la mayoría")
+        elif vs >= 40:
+            parts.append("es algo caro: el precio ya da por hecho que el negocio seguirá creciendo")
+        else:
+            parts.append("es caro: el precio ya da por hecho un gran crecimiento y, si falla, la acción puede caer mucho")
+    if fy is not None and fy > 0:
+        parts.append(f"por cada 100 dólares invertidos, el negocio genera {fy:.1f} dólares de caja libre al año")
+    tone = "neutral"
+    if vs is not None:
+        tone = "good" if vs >= 60 else ("bad" if vs < 45 else "neutral")
+    elif eps is not None and eps <= 0:
+        tone = "bad"
+    return _sentence(parts), tone
+
+
+def _plain_accounts(m: dict) -> tuple[str, str]:
+    parts: list[str] = []
+    nc, de, cr = _n(m.get("net_cash")), _n(m.get("debt_equity")), _n(m.get("current_ratio"))
+    py = _n(m.get("profitable_years_share"))
+    if nc is not None:
+        if nc >= 0:
+            parts.append(f"tiene más caja que deuda ({usd(nc)} netos)")
+        else:
+            parts.append(f"debe más de lo que tiene en caja ({usd(abs(nc))} de deuda neta)")
+    deuda = pagos = None
+    if de is not None:
+        deuda = "su deuda es baja" if de < 0.5 else ("su deuda es moderada" if de <= 1.5 else "su deuda es alta")
+    if cr is not None:
+        if cr >= 1.5:
+            pagos = "paga sus facturas a corto plazo con holgura"
+        elif cr >= 1.0:
+            pagos = "puede pagar sus facturas a corto plazo, pero sin mucho margen"
+        else:
+            pagos = "podría tener problemas para pagar sus facturas a corto plazo"
+    if deuda and pagos:
+        parts.append(f"{deuda} y {pagos}")
+    elif deuda or pagos:
+        parts.append(deuda or pagos)
+    if py is not None:
+        parts.append(f"ha dado beneficios el {py:.0f}% de los últimos años")
+    tone = "neutral"
+    if (de is not None and de > 1.5) or (cr is not None and cr < 1.0):
+        tone = "bad"
+    elif (de is not None and de < 0.5) and (cr is None or cr >= 1.5):
+        tone = "good"
+    return _sentence(parts), tone
+
+
+def _plain_risk(m: dict) -> tuple[str, str]:
+    parts: list[str] = []
+    vol, spy = _n(m.get("volatility_1y")), _n(m.get("spy_volatility_1y"))
+    mdd, dd = _n(m.get("max_drawdown_ipo")), _n(m.get("drawdown_from_ath"))
+    yl = _n(m.get("years_listed"))
+    if vol is not None:
+        ref = f", frente al {spy:.0f}% del mercado en general" if spy else ""
+        if vol >= 45:
+            parts.append(f"el precio se mueve mucho: volatilidad anual del {vol:.0f}%{ref}")
+        elif vol >= 25:
+            parts.append(f"el precio se mueve de forma moderada: volatilidad anual del {vol:.0f}%{ref}")
+        else:
+            parts.append(f"el precio se mueve poco: volatilidad anual del {vol:.0f}%{ref}")
+    if mdd is not None and mdd <= -30:
+        parts.append(f"en el pasado llegó a caer un {abs(mdd):.0f}% desde un máximo")
+    if dd is not None and dd <= -15:
+        parts.append(f"hoy está un {abs(dd):.0f}% por debajo de su máximo histórico")
+    if yl is not None and yl < 3:
+        parts.append("cotiza desde hace poco tiempo, así que su historial es corto y poco fiable")
+    tone = "neutral"
+    if (vol is not None and vol >= 45) or (mdd is not None and mdd <= -55):
+        tone = "bad"
+    elif (vol is not None and vol < 25) and (mdd is None or mdd > -30):
+        tone = "good"
+    return _sentence(parts), tone
+
+
+def _plain_analysts(m: dict) -> tuple[str, str]:
+    parts: list[str] = []
+    rating = m.get("analyst_rating")
+    count, tp, tu = _n(m.get("analyst_count")), _n(m.get("target_price")), _n(m.get("target_upside"))
+    if rating:
+        who = f"los {int(count)} analistas que la siguen" if count else "los analistas que la siguen"
+        parts.append(f"{who} opinan de media «{str(rating).lower()}»")
+    if tp is not None and tu is not None:
+        if tu >= 15:
+            parts.append(f"calculan un precio objetivo de {money(tp)}, un {tu:.0f}% por encima del actual: ven recorrido al alza")
+        elif tu >= -10:
+            parts.append(f"calculan un precio objetivo de {money(tp)}, muy cerca del actual: la ven en su valor")
+        else:
+            parts.append(f"calculan un precio objetivo de {money(tp)}, un {abs(tu):.0f}% por debajo del actual: la ven cara")
+    tone = "neutral"
+    if tu is not None:
+        tone = "good" if tu >= 15 else ("bad" if tu < -10 else "neutral")
+    return _sentence(parts), tone
+
+
+def _plain_lead(stance: dict, meta: dict, strengths: list[dict], weaknesses: list[dict]) -> str:
+    plazo = f"{meta['title'].lower()} ({meta['subtitle']})"
+    rank, total = stance.get("rank"), stance.get("total")
+    where = f": puesto {rank} de {total} acciones analizadas" if rank and total else ""
+    tone = stance.get("tone")
+    if tone == "strong":
+        head = f"El modelo la ve como una de las mejores candidatas para {plazo}{where}."
+    elif tone == "positive":
+        head = f"El modelo tiene una opinión favorable de esta acción para {plazo}{where}."
+    elif tone == "neutral":
+        head = f"El modelo no ve una ventaja clara en esta acción para {plazo}{where}."
+    else:
+        head = f"El modelo la ve poco atractiva para {plazo}{where}."
+    if strengths and weaknesses:
+        head += f" Lo mejor: {_plain_name(strengths[0])}. Lo peor: {_plain_name(weaknesses[0])}."
+    return head
+
+
+def _plain_balance(strengths: list[dict], weaknesses: list[dict], risks: list[dict]) -> str:
+    parts: list[str] = []
+    pros = {s.get("key") for s in strengths}
+    if strengths:
+        parts.append("A favor: " + _join_es([_plain_name(s) for s in strengths]) + ".")
+    en_contra = [w for w in weaknesses if w.get("key") not in pros]
+    if en_contra:
+        parts.append("En contra: " + _join_es([_plain_name(w) for w in en_contra]) + ".")
+    for w in weaknesses:
+        if w.get("key") in pros:
+            parts.append(f"{_plain_name(w).capitalize()} está en tablas ({w['score']:.0f}/100): ni destaca ni hunde la nota.")
+    if risks:
+        titles = _join_es(["«" + str(r["title"]) + "»" for r in risks[:3]])
+        parts.append(("Riesgo detectado: " if len(risks) == 1 else "Riesgos detectados: ") + titles + ".")
+    return " ".join(parts)
+
+
+def _plain_decision(stance: dict, meta: dict, m: dict) -> str:
+    plazo = meta["title"].lower()
+    tone = stance.get("tone")
+    if tone in ("strong", "positive"):
+        text = (f"Con todo, el balance sale positivo para {plazo}: hay más puntos fuertes que débiles. "
+                "Si te planteas entrar, hazlo poco a poco y con una parte pequeña de tus ahorros: "
+                "ninguna acción es segura y una sola empresa puede salir mal.")
+    elif tone == "neutral":
+        text = ("El balance está equilibrado: hay puntos fuertes y débiles parecidos. "
+                "Si te atrae el negocio, entra con poco dinero y vigila los puntos débiles; "
+                "si prefieres ir a lo seguro, en el ranking hay acciones con mejor nota.")
+    else:
+        text = (f"El balance sale negativo para {plazo}: los puntos débiles pesan más que los fuertes. "
+                "Si ya la tienes, vigílalos de cerca; si pensabas entrar, en el ranking hay alternativas "
+                "con mejor relación entre lo bueno y lo malo.")
+    vol, mdd = _n(m.get("volatility_1y")), _n(m.get("max_drawdown_ipo"))
+    if (vol is not None and vol >= 45) or (mdd is not None and mdd <= -55):
+        text += " Prepárate para verla caer con fuerza en algún momento: no es una acción para quien no pueda aguantar pérdidas temporales."
+    return text
+
+
+def _watch_for(key: str, m: dict) -> str | None:
+    """Que vigilar de una categoria, en palabras sencillas."""
+    rg, fpe = _n(m.get("revenue_growth")), _n(m.get("forward_pe"))
+    om, de = _n(m.get("operating_margin")), _n(m.get("debt_equity"))
+    vol, ma200 = _n(m.get("volatility_1y")), _n(m.get("ma200"))
+    tp, mdd = _n(m.get("target_price")), _n(m.get("max_drawdown_ipo"))
+    if key in ("crecimiento", "catalizadores") and rg is not None:
+        if rg > 0:
+            return f"Que las ventas no se frenen: ahora crecen {_pct_plain(rg)} al año."
+        return f"Que las ventas dejen de caer: ahora bajan {_pct_plain(abs(rg))} al año."
+    if key == "valoracion" and fpe is not None and fpe > 0:
+        return f"Que el precio no se aleje más de los beneficios: hoy pagas {_times(fpe)} veces lo que ganará el próximo año."
+    if key in ("tendencia", "momentum") and ma200:
+        if m.get("above_ma200") is False:
+            return f"Que el precio vuelva a superar su media de 200 sesiones ({money(ma200)}), señal de que la tendencia mejora."
+        return f"Que el precio no pierda su media de 200 sesiones ({money(ma200)})."
+    if key == "calidad" and om is not None:
+        return f"Que el margen operativo no se apriete: ahora es del {_pct_plain(om)}."
+    if key == "solidez" and de is not None:
+        if de < 0.5:
+            return f"Que la deuda siga baja: hoy equivale a {num(de)} veces su patrimonio."
+        return f"Que la deuda no crezca: hoy equivale a {num(de)} veces su patrimonio."
+    if key == "historia" and mdd is not None:
+        return f"Que no vuelva a caer como en el pasado: su peor caída desde máximos fue del {abs(mdd):.0f}%."
+    if key == "riesgo" and vol is not None:
+        return f"Que la volatilidad no suba: ahora es del {_pct_plain(vol)} anual."
+    if key == "analistas" and tp is not None:
+        return f"Que los analistas no recorten su precio objetivo, hoy en {money(tp)}."
+    return None
+
+
+def _plain_watch(m: dict, weaknesses: list[dict]) -> list[str]:
+    out: list[str] = []
+    for w in weaknesses:
+        item = _watch_for(str(w.get("key")), m)
+        if item and item not in out:
+            out.append(item)
+    d = _parse_date(m.get("earnings_date"))
+    if d is not None and d >= datetime.now(timezone.utc).date():
+        out.append(f"La próxima entrega de resultados, el {d.day} de {_MESES[d.month - 1]} de {d.year}, dirá si el negocio sigue la senda esperada.")
+    return out[:3]
+
+
+def _plain_summary(m: dict, score_rec: dict | None, stance: dict, strengths: list[dict], weaknesses: list[dict],
+                   risks: list[dict], horizon: str) -> dict:
+    """Resumen breve y sin tecnicismos a partir de las metricas clave y de los comentarios a favor y en contra."""
+    meta = HORIZON_META[horizon]
+    points: list[dict] = []
+    for label, (text, tone) in (
+        ("El negocio", _plain_business(m)),
+        ("El precio", _plain_price(m, score_rec)),
+        ("Las cuentas", _plain_accounts(m)),
+        ("El riesgo", _plain_risk(m)),
+        ("Los analistas", _plain_analysts(m)),
+    ):
+        if text:
+            points.append({"label": label, "tone": tone, "text": text})
+    return {
+        "title": "Resumen en lenguaje sencillo",
+        "lead": _plain_lead(stance, meta, strengths, weaknesses),
+        "points": points,
+        "balance": _plain_balance(strengths, weaknesses, risks),
+        "decision": _plain_decision(stance, meta, m),
+        "watch": _plain_watch(m, weaknesses),
+        "note": "No es asesoría financiera: es una lectura sencilla de los mismos datos y puntuaciones que se muestran arriba.",
+    }
+
+
+# ---------------------------------------------------------------------------
 # Veredicto principal
 # ---------------------------------------------------------------------------
 
@@ -798,6 +1139,7 @@ def build_stock_narrative(engine: ScoringEngine, symbol: str, horizon: str) -> d
         })
     other_h = "medium" if horizon == "long" else "long"
     other = engine.score(symbol, other_h)
+    risks = _risks(m, sc, horizon, limit=4)
     headline = f"{m['name']} ({symbol}): {stance['label'].lower()} para {meta['title'].lower()} ({sc['score']:.1f}/100, puesto {sc['rank']} de {stance['total']})"
     summary = (
         f"En el modelo de {meta['title'].lower()} ({meta['subtitle'].lower()}), {m['name']} se sitúa en el puesto {sc['rank']} de {stance['total']} "
@@ -813,7 +1155,8 @@ def build_stock_narrative(engine: ScoringEngine, symbol: str, horizon: str) -> d
         "summary": summary,
         "strengths": strengths,
         "weaknesses": weaknesses,
-        "risks": _risks(m, sc, horizon, limit=4),
+        "risks": risks,
         "how_to_invest": _how_to_invest(m, horizon)[:2],
+        "plain_summary": _plain_summary(m, sc, stance, strengths, weaknesses, risks, horizon),
         "disclaimer": DISCLAIMER,
     }

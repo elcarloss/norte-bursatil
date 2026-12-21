@@ -15,6 +15,14 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _redondea(valor: Any, decimales: int) -> float | None:
+    """Un numero redondeado, o None si el dato no existe."""
+    try:
+        return round(float(valor), decimales)
+    except (TypeError, ValueError):
+        return None
+
+
 def normalize_symbol(ticker: str) -> str:
     s = re.sub(r"\s+", "", str(ticker or "")).upper().strip("$")
     if re.match(r"^[A-Z]{1,5}-[A-Z]$", s):
@@ -183,18 +191,33 @@ class Service:
     # -- ficha de una accion -----------------------------------------------
 
     def _chart_payload(self, raw: dict) -> dict:
+        """Las series del grafico, con los valores de cada dia.
+
+        Ademas del cierre (que es lo que se dibuja) se mandan la apertura, el
+        maximo, el minimo y el volumen de cada sesion, para que al pasar el
+        cursor por el grafico se sepa como fue ese dia.
+        """
         ipo = raw.get("ipo_history") or []
         hist = raw.get("history") or []
         ipo_series = [
-            {"t": r[0], "o": r[1], "h": r[2], "l": r[3], "c": round(float(r[4]), 6)}
+            {
+                "t": r[0],
+                "o": _redondea(r[1], 6),
+                "h": _redondea(r[2], 6),
+                "l": _redondea(r[3], 6),
+                "c": _redondea(r[4], 6),
+                "v": r[5] if len(r) > 5 else None,
+            }
             for r in ipo
         ]
         daily = {
             "t": [r[0] for r in hist],
-            "c": [round(float(r[4]), 4) for r in hist],
-            "a": [round(float(r[5] if r[5] is not None else r[4]), 4) for r in hist],
-            "h": [round(float(r[2]), 4) for r in hist],
-            "l": [round(float(r[3]), 4) for r in hist],
+            "c": [_redondea(r[4], 4) for r in hist],
+            "a": [_redondea(r[5] if r[5] is not None else r[4], 4) for r in hist],
+            "h": [_redondea(r[2], 4) for r in hist],
+            "l": [_redondea(r[3], 4) for r in hist],
+            "o": [_redondea(r[1], 4) for r in hist],
+            "v": [r[6] if len(r) > 6 else None for r in hist],
         }
         return {"ipo": ipo_series, "daily": daily}
 

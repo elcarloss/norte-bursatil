@@ -96,6 +96,14 @@
     if (x >= 1e6) return sign + '$' + fmtNum(x / 1e6, 1) + ' M';
     return sign + '$' + fmtNum(x, 0);
   }
+  function fmtVol(v) {
+    var x = num(v);
+    if (x === null) return 'n/d';
+    if (x >= 1e9) return fmtNum(x / 1e9, 2) + ' B';
+    if (x >= 1e6) return fmtNum(x / 1e6, 1) + ' M';
+    if (x >= 1e3) return fmtNum(x / 1e3, 1) + ' k';
+    return fmtNum(x, 0);
+  }
   function fmtDateStr(s) {
     if (!s) return 'n/d';
     var p = String(s).slice(0, 10).split('-');
@@ -744,6 +752,28 @@
     return h;
   }
 
+  function buildPlainSummaryHTML(ps) {
+    var h = '<div class="detail-card plain-card"><h3>' + esc(ps.title) + '</h3>';
+    h += '<p class="plain-lead">' + esc(ps.lead) + '</p>';
+    if (ps.points && ps.points.length) {
+      h += '<div class="plain-points">';
+      ps.points.forEach(function (p) {
+        h += '<div class="plain-point tone-' + esc(p.tone || 'neutral') + '"><div class="pp-label">' + esc(p.label) + '</div><p>' + esc(p.text) + '</p></div>';
+      });
+      h += '</div>';
+    }
+    if (ps.balance) h += '<p class="plain-text"><b>En balance.</b> ' + esc(ps.balance) + '</p>';
+    if (ps.decision) h += '<p class="plain-text"><b>Qué significa para ti.</b> ' + esc(ps.decision) + '</p>';
+    if (ps.watch && ps.watch.length) {
+      h += '<div class="plain-watch"><div class="pw-title">Qué vigilar</div><ul>';
+      ps.watch.forEach(function (w) { h += '<li>' + esc(w) + '</li>'; });
+      h += '</ul></div>';
+    }
+    if (ps.note) h += '<p class="plain-note">' + esc(ps.note) + '</p>';
+    h += '</div>';
+    return h;
+  }
+
   function renderStockModal() {
     var d = state.detail;
     if (!d) return;
@@ -836,6 +866,9 @@
     // Desglose
     if (sc) h += buildBreakdownHTML(sc, hz);
 
+    // Resumen en lenguaje sencillo
+    if (narr && narr.plain_summary) h += buildPlainSummaryHTML(narr.plain_summary);
+
     // Pie
     var comps = q.components || {};
     var compTxt = [];
@@ -909,12 +942,21 @@
     var mode = state.chartRange;
     if (mode === 'ipo') {
       var ipo = (d.chart && d.chart.ipo) || [];
-      for (var i = 0; i < ipo.length; i++) pts.push({ t: ipo[i].t, v: ipo[i].c, h: ipo[i].h, l: ipo[i].l });
+      for (var i = 0; i < ipo.length; i++) pts.push({ t: ipo[i].t, v: ipo[i].c, o: ipo[i].o, h: ipo[i].h, l: ipo[i].l, vol: ipo[i].v, cierre: ipo[i].c });
     } else {
       var daily = (d.chart && d.chart.daily) || { t: [], a: [] };
       var nD = daily.t.length;
       var start = mode === '1y' ? Math.max(0, nD - 252) : 0;
-      for (var j = start; j < nD; j++) pts.push({ t: daily.t[j], v: daily.a[j] });
+      for (var j = start; j < nD; j++) pts.push({
+        t: daily.t[j],
+        v: daily.a[j],
+        o: daily.o ? daily.o[j] : null,
+        h: daily.h ? daily.h[j] : null,
+        l: daily.l ? daily.l[j] : null,
+        vol: daily.v ? daily.v[j] : null,
+        cierre: daily.c ? daily.c[j] : null,
+        previo: j > 0 ? daily.a[j - 1] : null
+      });
     }
     if (pts.length < 2) {
       host.innerHTML = '<div class="chart-empty">Sin historial de precios suficiente para graficar esta acción.</div>';
@@ -1030,9 +1072,35 @@
       hoverDot.setAttribute('cx', hx.toFixed(1));
       hoverDot.setAttribute('cy', hy.toFixed(1));
       var valTxt = '$' + fmtNum(pt.v, 2);
+      // Los valores de ese dia: apertura, maximo, minimo, cierre y volumen.
       var sub = '';
-      if (mode === 'ipo' && pt.h && pt.l) sub = 'Máx. trim. ' + fmtPrice(pt.h) + ' · Mín. ' + fmtPrice(pt.l);
-      tip.innerHTML = '<div class="tip-date">' + esc(fmtDateStr(pt.t)) + '</div><div class="tip-val">' + valTxt + '</div>' + (sub ? '<div class="tip-sub">' + sub + '</div>' : '');
+      var cambio = '';
+      if (mode === 'ipo') {
+        var partes = [];
+        if (pt.o !== null && pt.o !== undefined) partes.push('Apertura ' + fmtPrice(pt.o));
+        if (pt.h !== null && pt.h !== undefined) partes.push('Máx. ' + fmtPrice(pt.h));
+        if (pt.l !== null && pt.l !== undefined) partes.push('Mín. ' + fmtPrice(pt.l));
+        if (partes.length) sub = partes.join(' · ') + ' <span class="tip-tag">del trimestre</span>';
+      } else {
+        var partes2 = [];
+        if (pt.o !== null && pt.o !== undefined) partes2.push('Apertura ' + fmtPrice(pt.o));
+        if (pt.h !== null && pt.h !== undefined) partes2.push('Máx. ' + fmtPrice(pt.h));
+        if (pt.l !== null && pt.l !== undefined) partes2.push('Mín. ' + fmtPrice(pt.l));
+        if (partes2.length) sub = partes2.join(' · ');
+        var previa = pt.previo;
+        if (previa !== null && previa !== undefined && previa) {
+          var pct = ((pt.v - previa) / previa) * 100;
+          cambio = '<span class="tip-chg ' + clsSign(pct) + '">' + fmtPct(pct) + '</span>';
+        }
+      }
+      var vol = '';
+      if (pt.vol !== null && pt.vol !== undefined && pt.vol) {
+        vol = '<div class="tip-sub">Volumen ' + fmtVol(pt.vol) + '</div>';
+      }
+      tip.innerHTML = '<div class="tip-date">' + esc(fmtDateStr(pt.t)) + '</div>' +
+        '<div class="tip-val">' + valTxt + cambio + '</div>' +
+        (sub ? '<div class="tip-sub">' + sub + '</div>' : '') +
+        vol;
       tip.style.opacity = '1';
       var scaleX = rect.width / W;
       var left = hx * scaleX + 12;
